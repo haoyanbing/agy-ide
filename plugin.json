@@ -1,0 +1,21 @@
+{
+  "name": "agy-ide",
+  "displayName": "AGY IDE",
+  "version": "0.0.1",
+  "description": "Connect IntelliJ Platform IDEs to Antigravity CLI with live editor selection and cursor context injection via /ide.",
+  "logo": "assets/logo.svg",
+  "author": {
+    "name": "haoyanbing",
+    "url": "https://github.com/haoyanbing"
+  },
+  "homepage": "https://github.com/haoyanbing/agy-ide",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/haoyanbing/agy-ide.git"
+  },
+  "suggestedPrompts": [
+    "/ide",
+    "Explain the code I selected in IntelliJ IDEA",
+    "Refactor the currently selected code in IDEA"
+  ]
+}

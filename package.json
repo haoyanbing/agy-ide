@@ -1,0 +1,23 @@
+{
+  "name": "agy-ide",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "description": "Antigravity CLI plugin for IntelliJ Platform IDE live selection sync (/ide).",
+  "license": "MIT",
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "node scripts/build.mjs",
+    "test": "npm run build && node --test test/*.test.mjs"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/sdk": "^1.12.1",
+    "@types/node": "^22.15.0",
+    "esbuild": "^0.25.4",
+    "typescript": "^5.8.3",
+    "zod": "^3.25.0"
+  }
+}

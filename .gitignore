@@ -1,0 +1,14 @@
+# OS & Editors
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+
+# Node / TypeScript
+node_modules/
+coverage/
+build-types/
+*.log
+
+# Local test artifacts
+.agy-ide-test/
