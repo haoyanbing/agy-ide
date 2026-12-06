@@ -69,7 +69,7 @@ function resolveProjectTarget(
 
 const server = new McpServer({
   name: "agy-ide-bridge",
-  version: "0.0.1",
+  version: "0.0.2",
 });
 
 server.tool(

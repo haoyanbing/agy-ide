@@ -7,7 +7,7 @@ Antigravity CLI（`agy`）的 IDE 集成插件：配合 JetBrains 插件 [**agy-
 - **无感自动注入提示词**：通过 `PreInvocation` Hook 在发消息前自动拉取当前 IDE 激活文件、选区代码（含未保存的内存修改）或光标位置，直接作为 `<ide_context>` 注入模型上下文，无需手动复制粘贴或触发工具调用。
 - **智能去重省 Token**：按会话记录注入快照，工具调用循环和未变化选区的连续追问不重复注入；切换文件、清空选区或 `/compact` 压缩历史后自动更新。
 - **回复首行回显**：通过 `rules/AGENTS.md` 在新注入选区的当轮回复首行简洁回显 `> 📎 IDEA: File.java:23-26 (4 lines)`。
-- **底部状态栏提示**：内置 `dist/statusline.mjs`，在 AGY CLI 输入框下方以清新天蓝色显示 `● idea File.java:23-26 (4L)`。
+- **底部状态栏提示**：内置 `dist/statusline.mjs`，在 AGY CLI 输入框下方以清新天蓝色实时显示 `● idea File.java:23-26 (4L)`；在 macOS / Linux 下会自动按选区变化触发刷新，无需按键唤醒。
 - **多窗口匹配与 `/ide` 管理**：默认按工作目录（含子目录）自动匹配对应的 IDE 项目，同时提供 `/ide` 斜杠命令和 stdio MCP 工具（`ide_list` / `ide_status` / `ide_connect` / `ide_disconnect` / `ide_get_selection`）手动查看、切换或暂停同步。
 - **零运行时依赖**：`dist/*.mjs` 为 `esbuild` 打包的单文件产物，仅需 Node.js 18+，无需 `npm install` 即可直接安装使用。
 
@@ -29,7 +29,7 @@ agy plugin install https://github.com/haoyanbing/agy-ide
 方式二：克隆到本地后安装
 
 ```bash
-git clone -b v0.0.1 https://github.com/haoyanbing/agy-ide.git
+git clone -b v0.0.2 https://github.com/haoyanbing/agy-ide.git
 agy plugin install ./agy-ide
 ```
 
@@ -54,6 +54,11 @@ agy plugin list
   }
 }
 ```
+
+可选环境变量：
+
+- `AGY_IDE_WATCH_INTERVAL_MS`：选区监听间隔（毫秒，默认 `500`，范围 `300`–`5000`）。
+- `AGY_IDE_STATUSLINE_WATCH=0`：关闭后台自动刷新，仅在 AGY 自身重绘时刷新。
 
 ## 使用方式
 

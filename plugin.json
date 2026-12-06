@@ -1,7 +1,8 @@
 {
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "agy-ide",
   "displayName": "AGY IDE",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "description": "Connect IntelliJ Platform IDEs to Antigravity CLI with live editor selection and cursor context injection via /ide.",
   "logo": "assets/logo.svg",
   "author": {

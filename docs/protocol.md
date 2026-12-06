@@ -15,8 +15,10 @@ Base directory: `~/.agy-ide` (overridable via `AGY_IDE_HOME` environment variabl
 │   └── <pid>.json          # One discovery file per running IDE process
 ├── bindings/
 │   └── ws-<sha256>.json    # Per-workspace explicit /ide binding override
-└── sessions/
-    └── conv-<sha256>.json  # Per-conversation PreInvocation deduplication snapshot
+├── sessions/
+│   └── conv-<sha256>.json  # Per-conversation PreInvocation deduplication snapshot
+└── watchers/
+    └── agy-<pid>.json      # Per-AGY-process single-instance statusLine watcher lock
 ```
 
 ## 2. Instance Discovery File (`instances/<pid>.json`)

@@ -1,6 +1,6 @@
 {
   "name": "agy-ide",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "private": true,
   "type": "module",
   "description": "Antigravity CLI plugin for IntelliJ Platform IDE live selection sync (/ide).",

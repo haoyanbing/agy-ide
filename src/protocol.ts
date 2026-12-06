@@ -111,6 +111,10 @@ export function getSessionsDir(): string {
   return path.join(getAgyIdeHome(), "sessions");
 }
 
+export function getWatchersDir(): string {
+  return path.join(getAgyIdeHome(), "watchers");
+}
+
 export function normalizePath(inputPath: string): string {
   let resolved: string;
   try {

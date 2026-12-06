@@ -20,6 +20,9 @@ function getBindingsDir() {
 function getSessionsDir() {
   return path.join(getAgyIdeHome(), "sessions");
 }
+function getWatchersDir() {
+  return path.join(getAgyIdeHome(), "watchers");
+}
 function normalizePath(inputPath) {
   let resolved;
   try {
@@ -465,6 +468,7 @@ export {
   getBindingsDir,
   getInstancesDir,
   getSessionsDir,
+  getWatchersDir,
   handlePreInvocation,
   isProcessAlive,
   matchProjectForWorkspace,

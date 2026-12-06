@@ -1,5 +1,8 @@
 // src/statusline.ts
+import { execFileSync, spawn } from "node:child_process";
+import fs3 from "node:fs";
 import path3 from "node:path";
+import { fileURLToPath } from "node:url";
 
 // src/client.ts
 import fs2 from "node:fs";
@@ -24,6 +27,9 @@ function getInstancesDir() {
 function getBindingsDir() {
   return path.join(getAgyIdeHome(), "bindings");
 }
+function getWatchersDir() {
+  return path.join(getAgyIdeHome(), "watchers");
+}
 function normalizePath(inputPath) {
   let resolved;
   try {
@@ -42,6 +48,25 @@ function normalizePath(inputPath) {
 }
 function sha256Short(value) {
   return crypto.createHash("sha256").update(value).digest("hex").slice(0, 16);
+}
+function ensurePrivateDir(dirPath) {
+  fs.mkdirSync(dirPath, { recursive: true, mode: 448 });
+  try {
+    fs.chmodSync(dirPath, 448);
+  } catch {
+  }
+}
+function writeJsonAtomic(filePath, data) {
+  const dir = path.dirname(filePath);
+  ensurePrivateDir(dir);
+  const tmpPath = `${filePath}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
+  const payload = JSON.stringify(data, null, 2) + "\n";
+  fs.writeFileSync(tmpPath, payload, { encoding: "utf8", mode: 384 });
+  try {
+    fs.chmodSync(tmpPath, 384);
+  } catch {
+  }
+  fs.renameSync(tmpPath, filePath);
 }
 function readJsonSafe(filePath) {
   try {
@@ -222,11 +247,356 @@ async function fetchSelection(instance, projectBasePath, timeoutMs = 800) {
 var SKY_BLUE = "\x1B[38;2;56;189;248m";
 var DIM_SKY_BLUE = "\x1B[2;38;2;56;189;248m";
 var RESET = "\x1B[0m";
+var DEFAULT_WATCH_INTERVAL_MS = 500;
+var MIN_WATCH_INTERVAL_MS = 300;
+var MAX_WATCH_INTERVAL_MS = 5e3;
+var IDLE_BACKOFF_MS = 1500;
+var CLAIM_TTL_MS = 3e3;
+var SHELL_NAMES = /* @__PURE__ */ new Set(["sh", "bash", "zsh", "dash", "fish", "ash", "ksh", "env"]);
 function styleText(text, dimmed = false) {
   if (process.env.NO_COLOR !== void 0) {
     return text;
   }
   return `${dimmed ? DIM_SKY_BLUE : SKY_BLUE}${text}${RESET}`;
+}
+function formatStatusDisplay(projectName, selection) {
+  if (selection.paused) {
+    return { plain: `\u25CB idea ${projectName} (paused)`, dimmed: true };
+  }
+  const editor = selection.activeEditor;
+  if (!editor) {
+    return { plain: `\u25CF idea ${projectName}`, dimmed: false };
+  }
+  const baseName = path3.basename(editor.relativePath || editor.filePath);
+  if (editor.selection) {
+    const sel = editor.selection;
+    const range = sel.startLine === sel.endLine ? `${sel.startLine}` : `${sel.startLine}-${sel.endLine}`;
+    const lineCount = Math.max(1, sel.endLine - sel.startLine + 1);
+    return { plain: `\u25CF idea ${baseName}:${range} (${lineCount}L)`, dimmed: false };
+  }
+  return { plain: `\u25CF idea ${baseName}:${editor.cursor.line}`, dimmed: false };
+}
+async function queryStatusDisplay(workspacePath) {
+  const binding = readWorkspaceBinding(workspacePath);
+  if (binding?.mode === "disconnected") {
+    return null;
+  }
+  const instances = await discoverInstances(300);
+  const match = matchProjectForWorkspace(instances, workspacePath, binding);
+  if (match.status !== "connected") {
+    return null;
+  }
+  const selection = await fetchSelection(match.instance, match.project.basePath, 300);
+  if (!selection) {
+    return null;
+  }
+  return formatStatusDisplay(match.project.name, selection);
+}
+function parseWatchIntervalMs() {
+  const raw = process.env.AGY_IDE_WATCH_INTERVAL_MS?.trim();
+  if (!raw) {
+    return DEFAULT_WATCH_INTERVAL_MS;
+  }
+  const parsed = Number.parseInt(raw, 10);
+  if (!Number.isFinite(parsed)) {
+    return DEFAULT_WATCH_INTERVAL_MS;
+  }
+  return Math.min(MAX_WATCH_INTERVAL_MS, Math.max(MIN_WATCH_INTERVAL_MS, parsed));
+}
+function watcherLockPath(agyPid) {
+  return path3.join(getWatchersDir(), `agy-${agyPid}.json`);
+}
+function isLockActive(lock, normalizedWorkspace) {
+  if (!lock || lock.workspacePath !== normalizedWorkspace) {
+    return false;
+  }
+  if (lock.watcherPid > 0 && isProcessAlive(lock.watcherPid)) {
+    return true;
+  }
+  return lock.watcherPid === 0 && Date.now() - lock.claimedAt < CLAIM_TTL_MS;
+}
+function resolveHostPid(startPid) {
+  if (!Number.isInteger(startPid) || startPid <= 1) {
+    return null;
+  }
+  let current = startPid;
+  for (let depth = 0; depth < 3; depth++) {
+    let out;
+    try {
+      out = execFileSync("ps", ["-o", "ppid=,comm=", "-p", String(current)], {
+        encoding: "utf8",
+        timeout: 200,
+        stdio: ["ignore", "pipe", "ignore"]
+      }).trim();
+    } catch {
+      return current;
+    }
+    if (!out) {
+      return current;
+    }
+    const match = out.match(/^(\d+)\s+(.+)$/);
+    if (!match) {
+      return current;
+    }
+    const parentPid = Number.parseInt(match[1], 10);
+    const commBase = path3.basename(match[2].trim()).replace(/^-/, "").toLowerCase();
+    if (!SHELL_NAMES.has(commBase)) {
+      return current;
+    }
+    if (!Number.isInteger(parentPid) || parentPid <= 1) {
+      return null;
+    }
+    current = parentPid;
+  }
+  return current > 1 ? current : null;
+}
+function shouldWatch(input) {
+  if (process.platform === "win32") {
+    return null;
+  }
+  const opt = process.env.AGY_IDE_STATUSLINE_WATCH?.trim().toLowerCase();
+  if (opt === "0" || opt === "false" || opt === "off") {
+    return null;
+  }
+  const overridePid = process.env.AGY_IDE_WATCH_PID?.trim();
+  if (overridePid) {
+    const parsed = Number.parseInt(overridePid, 10);
+    return Number.isInteger(parsed) && parsed > 1 ? parsed : null;
+  }
+  const hasAgyPayload = Boolean(
+    input.session_id || input.agent_state || input.product || input.conversation_id
+  );
+  if (!hasAgyPayload) {
+    return null;
+  }
+  return process.ppid > 1 ? process.ppid : null;
+}
+function ensureWatcher(input, workspacePath, initialPlain) {
+  const candidatePid = shouldWatch(input);
+  if (!candidatePid) {
+    return;
+  }
+  const normalizedWs = normalizePath(workspacePath);
+  const fastLock = readJsonSafe(watcherLockPath(candidatePid));
+  if (isLockActive(fastLock, normalizedWs)) {
+    return;
+  }
+  const agyPid = process.env.AGY_IDE_WATCH_PID ? candidatePid : resolveHostPid(candidatePid);
+  if (!agyPid || !isProcessAlive(agyPid)) {
+    return;
+  }
+  const lockPath = watcherLockPath(agyPid);
+  const existing = agyPid === candidatePid ? fastLock : readJsonSafe(lockPath);
+  if (isLockActive(existing, normalizedWs)) {
+    return;
+  }
+  if (existing && existing.watcherPid > 0 && isProcessAlive(existing.watcherPid)) {
+    try {
+      process.kill(existing.watcherPid, "SIGTERM");
+    } catch {
+    }
+  }
+  if (existing) {
+    try {
+      fs3.unlinkSync(lockPath);
+    } catch {
+    }
+  }
+  const claim = {
+    agyPid,
+    watcherPid: 0,
+    workspacePath: normalizedWs,
+    claimedAt: Date.now()
+  };
+  try {
+    ensurePrivateDir(getWatchersDir());
+    fs3.writeFileSync(lockPath, JSON.stringify(claim, null, 2) + "\n", {
+      encoding: "utf8",
+      flag: "wx",
+      mode: 384
+    });
+  } catch {
+    return;
+  }
+  try {
+    const scriptPath = fileURLToPath(import.meta.url);
+    const child = spawn(
+      process.execPath,
+      [scriptPath, "--watch", String(agyPid), normalizedWs, initialPlain],
+      {
+        detached: true,
+        stdio: "ignore",
+        env: process.env
+      }
+    );
+    if (child.pid) {
+      writeJsonAtomic(lockPath, {
+        ...claim,
+        watcherPid: child.pid
+      });
+      child.unref();
+    } else {
+      fs3.unlinkSync(lockPath);
+    }
+  } catch {
+    try {
+      fs3.unlinkSync(lockPath);
+    } catch {
+    }
+  }
+}
+function getInstancesDirSignature() {
+  const dir = getInstancesDir();
+  try {
+    const stat = fs3.statSync(dir);
+    const names = fs3.readdirSync(dir).filter((n) => n.endsWith(".json")).sort();
+    return `${stat.mtimeMs}:${names.join(",")}`;
+  } catch {
+    return "missing";
+  }
+}
+function cleanupStaleWatchers(ownAgyPid) {
+  const dir = getWatchersDir();
+  let entries;
+  try {
+    entries = fs3.readdirSync(dir).filter((n) => n.startsWith("agy-") && n.endsWith(".json"));
+  } catch {
+    return;
+  }
+  for (const name of entries) {
+    const fullPath = path3.join(dir, name);
+    const lock = readJsonSafe(fullPath);
+    if (!lock) {
+      continue;
+    }
+    if (lock.agyPid === ownAgyPid) {
+      continue;
+    }
+    if (!isProcessAlive(lock.agyPid)) {
+      try {
+        fs3.unlinkSync(fullPath);
+      } catch {
+      }
+    }
+  }
+}
+async function runWatcher(agyPid, workspacePath, initialPlain) {
+  if (!Number.isInteger(agyPid) || agyPid <= 1 || !isProcessAlive(agyPid)) {
+    return;
+  }
+  const lockPath = watcherLockPath(agyPid);
+  const existing = readJsonSafe(lockPath);
+  if (!existing || existing.watcherPid === 0) {
+    writeJsonAtomic(lockPath, {
+      agyPid,
+      watcherPid: process.pid,
+      workspacePath,
+      claimedAt: Date.now()
+    });
+  } else if (existing.watcherPid !== process.pid && isProcessAlive(existing.watcherPid)) {
+    return;
+  }
+  cleanupStaleWatchers(agyPid);
+  const cleanupOwnLock = () => {
+    const current = readJsonSafe(lockPath);
+    if (current && current.watcherPid === process.pid) {
+      try {
+        fs3.unlinkSync(lockPath);
+      } catch {
+      }
+    }
+  };
+  let stopped = false;
+  const stop = () => {
+    stopped = true;
+    cleanupOwnLock();
+    process.exit(0);
+  };
+  process.on("SIGTERM", stop);
+  process.on("SIGINT", stop);
+  const intervalMs = parseWatchIntervalMs();
+  let lastPlain = initialPlain;
+  let cached = null;
+  let hasActiveConnection = initialPlain.length > 0;
+  const pollOnce = async () => {
+    const binding = readWorkspaceBinding(workspacePath);
+    if (binding?.mode === "disconnected") {
+      cached = null;
+      hasActiveConnection = false;
+      return emitIfChanged("");
+    }
+    const bindingKey = binding ? JSON.stringify(binding) : "";
+    const instancesSig = getInstancesDirSignature();
+    if (instancesSig === "missing" || instancesSig.endsWith(":")) {
+      cached = null;
+      hasActiveConnection = false;
+      return emitIfChanged("");
+    }
+    if (cached && cached.bindingKey === bindingKey && cached.instancesSig === instancesSig && isProcessAlive(cached.instance.record.pid)) {
+      const selection2 = await fetchSelection(cached.instance, cached.project.basePath, 300);
+      if (selection2 && selection2.reason !== "project_not_found") {
+        hasActiveConnection = true;
+        const display2 = formatStatusDisplay(cached.project.name, selection2);
+        return emitIfChanged(display2.plain);
+      }
+      cached = null;
+    }
+    const instances = await discoverInstances(300);
+    const match = matchProjectForWorkspace(instances, workspacePath, binding);
+    if (match.status !== "connected") {
+      cached = null;
+      hasActiveConnection = false;
+      return emitIfChanged("");
+    }
+    const selection = await fetchSelection(match.instance, match.project.basePath, 300);
+    if (!selection || selection.reason === "project_not_found") {
+      cached = null;
+      hasActiveConnection = false;
+      return emitIfChanged("");
+    }
+    cached = {
+      instance: match.instance,
+      project: match.project,
+      bindingKey,
+      instancesSig
+    };
+    hasActiveConnection = true;
+    const display = formatStatusDisplay(match.project.name, selection);
+    return emitIfChanged(display.plain);
+  };
+  const emitIfChanged = (nextPlain) => {
+    if (nextPlain !== lastPlain) {
+      lastPlain = nextPlain;
+      try {
+        process.kill(agyPid, "SIGWINCH");
+      } catch {
+        return false;
+      }
+    }
+    return true;
+  };
+  while (!stopped) {
+    const delay = hasActiveConnection ? intervalMs : Math.max(intervalMs, IDLE_BACKOFF_MS);
+    await new Promise((resolve) => setTimeout(resolve, delay));
+    if (stopped) {
+      break;
+    }
+    if (!isProcessAlive(agyPid)) {
+      break;
+    }
+    const lock = readJsonSafe(lockPath);
+    if (lock && lock.watcherPid > 0 && lock.watcherPid !== process.pid) {
+      break;
+    }
+    try {
+      const ok = await pollOnce();
+      if (!ok) {
+        break;
+      }
+    } catch {
+    }
+  }
+  cleanupOwnLock();
 }
 async function readStdin() {
   const chunks = [];
@@ -236,45 +606,25 @@ async function readStdin() {
   return Buffer.concat(chunks).toString("utf8");
 }
 async function main() {
+  if (process.argv[2] === "--watch") {
+    const agyPid = Number.parseInt(process.argv[3] ?? "", 10);
+    const workspacePath = process.argv[4] ?? "";
+    const initialPlain = process.argv[5] ?? "";
+    if (workspacePath) {
+      await runWatcher(agyPid, workspacePath, initialPlain);
+    }
+    return;
+  }
   try {
     const raw = await readStdin();
     const input = raw.trim() ? JSON.parse(raw) : {};
     const workspacePath = input.workspace?.current_dir || input.workspace?.project_dir || input.workspacePaths?.[0] || input.cwd || process.cwd();
-    const binding = readWorkspaceBinding(workspacePath);
-    if (binding?.mode === "disconnected") {
-      return;
-    }
-    const instances = await discoverInstances(300);
-    const match = matchProjectForWorkspace(instances, workspacePath, binding);
-    if (match.status !== "connected") {
-      return;
-    }
-    const selection = await fetchSelection(match.instance, match.project.basePath, 300);
-    if (!selection) {
-      return;
-    }
-    if (selection.paused) {
-      process.stdout.write(`${styleText(`\u25CB idea ${match.project.name} (paused)`, true)}
-`);
-      return;
-    }
-    const editor = selection.activeEditor;
-    if (!editor) {
-      process.stdout.write(`${styleText(`\u25CF idea ${match.project.name}`)}
-`);
-      return;
-    }
-    const baseName = path3.basename(editor.relativePath || editor.filePath);
-    if (editor.selection) {
-      const sel = editor.selection;
-      const range = sel.startLine === sel.endLine ? `${sel.startLine}` : `${sel.startLine}-${sel.endLine}`;
-      const lineCount = Math.max(1, sel.endLine - sel.startLine + 1);
-      process.stdout.write(`${styleText(`\u25CF idea ${baseName}:${range} (${lineCount}L)`)}
-`);
-    } else {
-      process.stdout.write(`${styleText(`\u25CF idea ${baseName}:${editor.cursor.line}`)}
+    const display = await queryStatusDisplay(workspacePath);
+    if (display) {
+      process.stdout.write(`${styleText(display.plain, display.dimmed)}
 `);
     }
+    ensureWatcher(input, workspacePath, display?.plain ?? "");
   } catch {
   }
 }
